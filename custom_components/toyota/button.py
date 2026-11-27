@@ -8,6 +8,10 @@ The buzzer button (#428) sends pytoyoda's ``CommandType.BUZZER_WARNING``
 remote command directly - there is no corresponding HA service for it, and
 unlike the refresh buttons it isn't idempotent/repeatable-with-a-limit, so
 it doesn't need one.
+
+The charge-now button sends pytoyoda's ``ChargeCommandType.CHARGE_NOW``
+next-charge command, which tells a plugged-in EV/PHEV to start charging
+immediately instead of waiting for its charging schedule.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from typing import TYPE_CHECKING
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.exceptions import HomeAssistantError
 from pytoyoda.models.endpoints.command import CommandType
+from pytoyoda.models.endpoints.electric import ChargeCommandType, NextChargeSettings
 
 from .const import (
     CONF_MAX_RECENT_TRIPS,
@@ -68,6 +73,21 @@ BUZZER_BUTTON_DESCRIPTION = ButtonEntityDescription(
     icon="mdi:bullhorn",
 )
 
+CHARGE_NOW_BUTTON_DESCRIPTION = ButtonEntityDescription(
+    key="charge_now",
+    translation_key="charge_now",
+    name="Charge now",
+    icon="mdi:ev-station",
+)
+
+
+def _charge_now_capable(vehicle: object) -> bool:
+    """Return True when the vehicle can take a next-charge command."""
+    return bool(
+        get_vehicle_capability(vehicle, "next_charge")
+        or getattr(vehicle, "type", None) in ELECTRIC_STATUS_VEHICLE_TYPES
+    )
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -116,6 +136,15 @@ async def async_setup_entry(
                     entry_id=entry.entry_id,
                     vehicle_index=index,
                     description=BUZZER_BUTTON_DESCRIPTION,
+                )
+            )
+        if _charge_now_capable(vehicle):
+            buttons.append(
+                ToyotaChargeNowButton(
+                    coordinator=coordinator,
+                    entry_id=entry.entry_id,
+                    vehicle_index=index,
+                    description=CHARGE_NOW_BUTTON_DESCRIPTION,
                 )
             )
     async_add_entities(buttons)
@@ -217,3 +246,20 @@ class ToyotaBuzzerButton(ToyotaBaseEntity, ButtonEntity):
             raise HomeAssistantError(msg) from err
         if reason := command_failure_reason(response):
             raise HomeAssistantError(reason)
+
+
+class ToyotaChargeNowButton(ToyotaBaseEntity, ButtonEntity):
+    """Start charging a plugged-in EV/PHEV now, overriding its schedule."""
+
+    async def async_press(self) -> None:
+        """Send the CHARGE_NOW next-charge command to this vehicle."""
+        try:
+            response = await self.vehicle.send_next_charging_command(
+                NextChargeSettings(command=ChargeCommandType.CHARGE_NOW)
+            )
+        except Exception as err:
+            msg = "Toyota could not send the charge now command"
+            raise HomeAssistantError(msg) from err
+        if reason := command_failure_reason(response):
+            raise HomeAssistantError(reason)
+        await self.coordinator.async_request_refresh()

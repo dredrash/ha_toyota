@@ -11,10 +11,13 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytoyoda.models.endpoints.command import CommandType
 from pytoyoda.models.endpoints.common import StatusModel
+from pytoyoda.models.endpoints.electric import ChargeCommandType
 
 from custom_components.toyota.button import (
     BUZZER_BUTTON_DESCRIPTION,
+    CHARGE_NOW_BUTTON_DESCRIPTION,
     ToyotaBuzzerButton,
+    ToyotaChargeNowButton,
 )
 from custom_components.toyota.button import (
     async_setup_entry as button_async_setup_entry,
@@ -51,6 +54,7 @@ class _Vehicle:
                 hazard_capable=capabilities.get("extended_hazard", False),
                 buzzer_capable=capabilities.get("buzzer", False),
                 econnect_vehicle_status_capable=False,
+                next_charge=capabilities.get("next_charge", False),
             ),
             remote_service_capabilities=SimpleNamespace(
                 hazard_capable=capabilities.get("remote_hazard", False),
@@ -248,6 +252,101 @@ async def test_buzzer_button_transport_error_raises_home_assistant_error(hass) -
     vehicle = _Vehicle(capabilities={"buzzer": True})
     vehicle.post_command = AsyncMock(side_effect=RuntimeError("boom"))
     button = _buzzer_button(hass, vehicle)
+
+    with pytest.raises(HomeAssistantError):
+        await button.async_press()
+
+
+# --- button.py (charge now) ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("vehicle", "expected"),
+    [
+        (_Vehicle(type_="plug_in_hybrid"), 1),
+        (_Vehicle(type_="electric"), 1),
+        (_Vehicle(type_="hybrid"), 0),
+        (_Vehicle(type_="ice"), 0),
+    ],
+)
+async def test_button_setup_adds_charge_now_only_for_plug_in_vehicles(
+    hass, vehicle: _Vehicle, expected: int
+) -> None:
+    """Only EVs/PHEVs (or next_charge-capable vehicles) get Charge now."""
+    entry, _coord = _coordinator(hass, [vehicle])
+    entities: list = []
+
+    await button_async_setup_entry(hass, entry, entities.extend)
+
+    charge = [e for e in entities if isinstance(e, ToyotaChargeNowButton)]
+    assert len(charge) == expected
+
+
+@pytest.mark.asyncio
+async def test_button_setup_adds_charge_now_for_next_charge_capability(hass) -> None:
+    """The next_charge extended capability alone is enough."""
+    vehicle = _Vehicle()
+    vehicle._vehicle_info.extended_capabilities.next_charge = True
+    entry, _coord = _coordinator(hass, [vehicle])
+    entities: list = []
+
+    await button_async_setup_entry(hass, entry, entities.extend)
+
+    assert any(isinstance(e, ToyotaChargeNowButton) for e in entities)
+
+
+def _charge_now_button(hass, vehicle: _Vehicle) -> ToyotaChargeNowButton:
+    _entry, coordinator = _coordinator(hass, [vehicle])
+    coordinator.async_request_refresh = AsyncMock()
+    button = ToyotaChargeNowButton(
+        coordinator=coordinator,
+        entry_id="entry-id",
+        vehicle_index=0,
+        description=CHARGE_NOW_BUTTON_DESCRIPTION,
+    )
+    button.hass = hass
+    return button
+
+
+@pytest.mark.asyncio
+async def test_charge_now_press_sends_charge_now_command(hass) -> None:
+    """Pressing must send NextChargeSettings(command=CHARGE_NOW) and refresh."""
+    vehicle = _Vehicle(type_="plug_in_hybrid")
+    vehicle.send_next_charging_command = AsyncMock(return_value=StatusModel())
+    button = _charge_now_button(hass, vehicle)
+
+    await button.async_press()
+
+    vehicle.send_next_charging_command.assert_awaited_once()
+    sent = vehicle.send_next_charging_command.await_args.args[0]
+    assert sent.command == ChargeCommandType.CHARGE_NOW
+    assert sent.model_dump(exclude_none=True, by_alias=True) == {
+        "command": "CHARGE_NOW"
+    }
+    button.coordinator.async_request_refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_charge_now_rejection_raises_home_assistant_error(hass) -> None:
+    """A rejected charge-now command must surface as a HomeAssistantError."""
+    vehicle = _Vehicle(type_="plug_in_hybrid")
+    vehicle.send_next_charging_command = AsyncMock(
+        return_value=StatusModel.model_validate({"code": 403})
+    )
+    button = _charge_now_button(hass, vehicle)
+
+    with pytest.raises(HomeAssistantError):
+        await button.async_press()
+    button.coordinator.async_request_refresh.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_charge_now_transport_error_raises_home_assistant_error(hass) -> None:
+    """An exception from the API must surface as a HomeAssistantError."""
+    vehicle = _Vehicle(type_="plug_in_hybrid")
+    vehicle.send_next_charging_command = AsyncMock(side_effect=RuntimeError("boom"))
+    button = _charge_now_button(hass, vehicle)
 
     with pytest.raises(HomeAssistantError):
         await button.async_press()
