@@ -24,6 +24,7 @@ from .const import (
     CONF_ENABLE_STATUS_REFRESH,
     CONF_FAILED_WAKE_THRESHOLD,
     CONF_IDLE_WAKE_HOURS,
+    CONF_KWH_PER_BATTERY_PERCENT,
     CONF_MAX_CACHE_AGE_MINUTES,
     CONF_MAX_RECENT_TRIPS,
     CONF_METRIC_VALUES,
@@ -35,6 +36,7 @@ from .const import (
     DEFAULT_ENABLE_STATUS_REFRESH,
     DEFAULT_FAILED_WAKE_THRESHOLD,
     DEFAULT_IDLE_WAKE_HOURS,
+    DEFAULT_KWH_PER_BATTERY_PERCENT,
     DEFAULT_MAX_CACHE_AGE_MINUTES,
     DEFAULT_MAX_RECENT_TRIPS,
     DEFAULT_POLLING_INTERVAL_MINUTES,
@@ -315,6 +317,20 @@ class ToyotaOptionsFlow(config_entries.OptionsFlow):
                             min=0,
                             max=MAX_RECENT_TRIPS_LIMIT,
                             step=1,
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_KWH_PER_BATTERY_PERCENT,
+                        default=opts.get(
+                            CONF_KWH_PER_BATTERY_PERCENT,
+                            DEFAULT_KWH_PER_BATTERY_PERCENT,
+                        ),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=0,
+                            max=2,
+                            step=0.001,
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),

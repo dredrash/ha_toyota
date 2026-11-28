@@ -108,6 +108,12 @@ CONF_MAX_RECENT_TRIPS = "max_recent_trips"
 DEFAULT_MAX_RECENT_TRIPS = 1
 MAX_RECENT_TRIPS_LIMIT = 20
 
+# Trip consumption sensor (plug-in vehicles): energy drawn from the charger
+# per 1 % of battery, used to turn a trip's battery-percent drop into kWh.
+# Calibrate from a wall meter (kWh charged / % gained). 0 = no kWh estimate.
+CONF_KWH_PER_BATTERY_PERCENT = "kwh_per_battery_percent"
+DEFAULT_KWH_PER_BATTERY_PERCENT = 0.0
+
 # DEFAULTS
 DEFAULT_LOCALE = "en-gb"
 

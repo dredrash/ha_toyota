@@ -8,6 +8,8 @@ Adds per-vehicle sensors:
 - last_service_detail: full service history detail (operations, notes,
   dealer, ro_number) with newest record's date as state.
 - average_speed_week: average speed from current week summary.
+- trip_consumption: fuel and estimated electricity per recent trip for
+  plug-in vehicles (battery-percent drop x a user-calibrated kWh/%).
 
 Follows the ToyotaBaseEntity pattern so entities attach to the same
 device and unique-id namespace as the base integration sensors.
@@ -16,6 +18,8 @@ device and unique-id namespace as the base integration sensors.
 from __future__ import annotations
 
 import logging
+import time
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.sensor import (
@@ -24,11 +28,20 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import UnitOfSpeed, UnitOfTemperature
+from homeassistant.const import UnitOfEnergy, UnitOfSpeed, UnitOfTemperature
+from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import EntityCategory
+from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .battery_log import BatteryLogStore
+from .const import (
+    CONF_KWH_PER_BATTERY_PERCENT,
+    DEFAULT_KWH_PER_BATTERY_PERCENT,
+    DOMAIN,
+)
 from .entity import ToyotaBaseEntity
+from .trip_consumption import estimate_trips, totals
 from .utils import vehicle_has_climate_capability
 
 if TYPE_CHECKING:
@@ -247,6 +260,136 @@ class ToyotaAverageSpeedWeekSensor(ToyotaExtraSensorBase):
         return _speed_unit(self.metric_values)
 
 
+_PLUG_IN_TYPES = frozenset({"electric", "plug_in_hybrid"})
+_SEED_DAYS = 14
+
+
+def _is_plug_in(vehicle: object) -> bool:
+    """Return True for vehicles with a chargeable traction battery."""
+    return getattr(vehicle, "type", None) in _PLUG_IN_TYPES
+
+
+def _battery_reading(vehicle: object) -> tuple[float, float, str] | None:
+    """Return ``(ts, percent, source)`` for the vehicle's current battery level."""
+    dashboard = getattr(vehicle, "dashboard", None)
+    pct = getattr(dashboard, "battery_level", None) if dashboard else None
+    if not isinstance(pct, (int, float)):
+        return None
+    es = getattr(vehicle, "electric_status", None)
+    reported = getattr(es, "last_update_timestamp", None) if es else None
+    if reported is not None:
+        return reported.timestamp(), float(pct), "toyota"
+    return time.time(), float(pct), "ha"
+
+
+class ToyotaTripConsumptionSensor(ToyotaExtraSensorBase):
+    """Fuel and estimated electricity used by each cached recent trip.
+
+    State: estimated electricity (kWh) summed over the listed trips (None
+    while the kWh-per-percent option is 0). Attributes: per-trip rows (newest
+    first), totals, and convenience ``last_trip_*`` values.
+    """
+
+    _log: BatteryLogStore | None = None
+
+    def _kwh_per_percent(self) -> float:
+        entry = self.hass.config_entries.async_get_entry(self._entry_id)
+        if entry is None:
+            return DEFAULT_KWH_PER_BATTERY_PERCENT
+        return float(
+            entry.options.get(
+                CONF_KWH_PER_BATTERY_PERCENT, DEFAULT_KWH_PER_BATTERY_PERCENT
+            )
+        )
+
+    async def async_added_to_hass(self) -> None:
+        """Load the shared battery log and seed it from recorder history."""
+        key = f"{self._entry_id}_battery_log"
+        domain_data = self.hass.data.setdefault(DOMAIN, {})
+        log = domain_data.get(key)
+        if log is None:
+            log = BatteryLogStore(self.hass, self._entry_id)
+            domain_data[key] = log
+        await log.load()
+        self._log = log
+        vin = self._vin
+        if vin and not log.has(vin):
+            rows = await self._recorder_battery_history(vin)
+            if rows:
+                log.seed(vin, rows)
+        await super().async_added_to_hass()
+
+    async def _recorder_battery_history(self, vin: str) -> list[tuple[float, float]]:
+        """Return battery-level history from the recorder (best effort)."""
+        registry = er.async_get(self.hass)
+        entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{self._entry_id}_{vin}/battery_level"
+        )
+        if entity_id is None:
+            return []
+        try:
+            from homeassistant.components.recorder import (  # noqa: PLC0415
+                get_instance,
+                history,
+            )
+
+            start = dt_util.utcnow() - timedelta(days=_SEED_DAYS)
+            states = await get_instance(self.hass).async_add_executor_job(
+                lambda: history.state_changes_during_period(
+                    self.hass, start, None, entity_id, no_attributes=True
+                )
+            )
+        except Exception:  # recorder may be absent or disabled
+            _LOGGER.debug("No recorder history for %s", entity_id, exc_info=True)
+            return []
+        rows: list[tuple[float, float]] = []
+        for st in states.get(entity_id, []):
+            try:
+                rows.append((st.last_updated.timestamp(), float(st.state)))
+            except TypeError, ValueError:
+                continue
+        return rows
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Record the latest battery reading, then refresh state."""
+        if self._log is not None and self._vin:
+            vd = self._vehicle_data()
+            reading = _battery_reading(vd["data"]) if vd else None
+            if reading is not None:
+                self._log.add(self._vin, *reading)
+        super()._handle_coordinator_update()
+
+    def _rows(self) -> list[dict]:
+        mgr = _trips_mgr(self.hass, self._entry_id)
+        vin = self._vin
+        if mgr is None or not vin or self._log is None:
+            return []
+        trips = mgr.cache.get(vin) or []
+        return estimate_trips(trips, self._log.readings(vin), self._kwh_per_percent())
+
+    @property
+    def native_value(self) -> StateType:
+        """Total estimated electricity over the listed trips (kWh)."""
+        if self._kwh_per_percent() <= 0:
+            return None
+        return totals(self._rows()).get("electricity_kwh")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Per-trip consumption rows, totals and last-trip shortcuts."""
+        rows = self._rows()
+        last = rows[0] if rows else {}
+        return {
+            "kwh_per_battery_percent": self._kwh_per_percent(),
+            "last_trip_fuel_l": last.get("fuel_l"),
+            "last_trip_electricity_kwh": last.get("electricity_kwh"),
+            "last_trip_battery_used_pct": last.get("battery_used_pct"),
+            "totals": totals(rows),
+            "trips": rows,
+        }
+
+
 DESCRIPTIONS: dict[str, SensorEntityDescription] = {
     "last_trip_score": SensorEntityDescription(
         key="last_trip_score",
@@ -283,6 +426,14 @@ DESCRIPTIONS: dict[str, SensorEntityDescription] = {
         # overrides native_unit_of_measurement per-instance based on the
         # account's metric_values setting (km/h vs mph).
     ),
+    "trip_consumption": SensorEntityDescription(
+        key="trip_consumption",
+        translation_key="trip_consumption",
+        icon="mdi:car-electric-outline",
+        device_class=SensorDeviceClass.ENERGY,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        suggested_display_precision=2,
+    ),
 }
 
 _CLASSES = {
@@ -291,6 +442,7 @@ _CLASSES = {
     "warning_lights": ToyotaWarningLightsSensor,
     "last_service_detail": ToyotaServiceDetailSensor,
     "average_speed_week": ToyotaAverageSpeedWeekSensor,
+    "trip_consumption": ToyotaTripConsumptionSensor,
 }
 
 # Per-key capability gate, checked before an extra sensor is created for a
@@ -304,4 +456,5 @@ _CLASSES = {
 # ones.
 CAPABILITY_CHECKS: dict[str, Callable[[Vehicle], bool]] = {
     "cabin_temperature": vehicle_has_climate_capability,
+    "trip_consumption": _is_plug_in,
 }
