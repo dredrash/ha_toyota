@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.climate import (
@@ -12,9 +12,11 @@ from homeassistant.components.climate import (
     HVACMode,
 )
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
-from homeassistant.core import callback
+from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import EntityDescription
+from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.util import dt as dt_util
 from pytoyoda.models.endpoints.climate import (
     HeatingOptionsModel,
     SeatOptionsModel,
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
 from .const import DOMAIN
 from .entity import ToyotaBaseEntity
 from .utils import (
+    climate_run_end,
     command_failure_reason,
     record_command_result,
     vehicle_has_climate_capability,
@@ -300,6 +303,13 @@ class ToyotaClimate(ToyotaBaseEntity, ClimateEntity):
         # the start lands; it's cleared once a start is confirmed.
         self._settings_dirty = False
 
+        # When the car will stop the current climate run on its own (from the
+        # live status: started_at + duration). A timer flips the entity to off
+        # at that moment instead of waiting for the next status poll.
+        self._run_started_at: datetime | None = None
+        self._run_ends_at: datetime | None = None
+        self._unsub_run_end: CALLBACK_TYPE | None = None
+
         # Load settings from coordinator if available
         self._load_climate_settings_from_coordinator()
 
@@ -376,6 +386,13 @@ class ToyotaClimate(ToyotaBaseEntity, ClimateEntity):
             if climate_status is None:
                 return
             is_on = climate_status.is_on
+            ends_at = climate_run_end(self.vehicle) if is_on else None
+            if ends_at is not None and ends_at <= dt_util.utcnow():
+                # Stale "running" status from before the car's own timeout.
+                is_on = False
+                ends_at = None
+            self._run_started_at = climate_status.started_at if ends_at else None
+            self._set_run_end(ends_at if is_on else None)
             if is_on is not None:
                 self._attr_climate_status = is_on
                 self._attr_hvac_mode = HVACMode.HEAT_COOL if is_on else HVACMode.OFF
@@ -386,6 +403,39 @@ class ToyotaClimate(ToyotaBaseEntity, ClimateEntity):
         except Exception:  # pylint: disable=W0718
             _LOGGER.exception("Error loading climate status from coordinator")
 
+    def _set_run_end(self, ends_at: datetime | None) -> None:
+        """Remember the run's end time and (re)arm the auto-off timer."""
+        if ends_at == self._run_ends_at and (
+            ends_at is None or self._unsub_run_end is not None
+        ):
+            return
+        self._cancel_run_end_timer()
+        self._run_ends_at = ends_at
+        if ends_at is not None and self.hass is not None:
+            self._unsub_run_end = async_track_point_in_utc_time(
+                self.hass, self._handle_run_end, ends_at
+            )
+
+    def _cancel_run_end_timer(self) -> None:
+        if self._unsub_run_end is not None:
+            self._unsub_run_end()
+            self._unsub_run_end = None
+
+    @callback
+    def _handle_run_end(self, _now: datetime) -> None:
+        """The car's climate timer ran out - show climate as off."""
+        self._unsub_run_end = None
+        self._run_ends_at = None
+        self._run_started_at = None
+        self._attr_climate_status = False
+        self._attr_hvac_mode = HVACMode.OFF
+        self.async_write_ha_state()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Cancel the auto-off timer."""
+        self._cancel_run_end_timer()
+        await super().async_will_remove_from_hass()
+
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         """Surface the climate capabilities as read-only attributes here too.
@@ -395,12 +445,17 @@ class ToyotaClimate(ToyotaBaseEntity, ClimateEntity):
         independently controllable via ``select.*_seat_heater`` and
         ``switch.*_steering_wheel_heater`` entities (see select.py/switch.py).
         """
+        attrs: dict[str, Any] = {}
+        if self._run_ends_at is not None and self.hvac_mode != HVACMode.OFF:
+            attrs["climate_started_at"] = (
+                self._run_started_at.isoformat() if self._run_started_at else None
+            )
+            attrs["climate_ends_at"] = self._run_ends_at.isoformat()
         settings = getattr(self.vehicle, "climate_settings", None)
         if settings is None:
-            return None
+            return attrs or None
         heating = settings.heating_options
         seats = settings.seat_options
-        attrs: dict[str, Any] = {}
         if heating is not None:
             attrs["steering_heater"] = heating.steering_heater
         if seats is not None:
@@ -528,6 +583,8 @@ class ToyotaClimate(ToyotaBaseEntity, ClimateEntity):
             await self.vehicle.update(only=["climate_status"])
             self._load_climate_status_from_coordinator()
             self.async_write_ha_state()
+            # Fresh climate_status also feeds the "Climate ends at" sensor.
+            self.coordinator.async_update_listeners()
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Set new preset mode."""
@@ -663,6 +720,7 @@ class ToyotaClimate(ToyotaBaseEntity, ClimateEntity):
         """Turn off climate via a single V2 ``stop`` command."""
         # Optimistically turn off; the coordinator reconciles actual state on poll.
         self._attr_hvac_mode = HVACMode.OFF
+        self._set_run_end(None)
         self.async_write_ha_state()
 
         _LOGGER.debug("Attempting to turn off climate for %s", self.vehicle.alias)

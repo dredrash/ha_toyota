@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.util import dt as dt_util
@@ -12,8 +13,6 @@ from homeassistant.util import dt as dt_util
 from .const import CONF_BRAND_MAPPING, DOMAIN, REMOTE_DISPLAY_NAMES
 
 if TYPE_CHECKING:
-    from datetime import timedelta
-
     from homeassistant.core import HomeAssistant
     from pytoyoda.models.endpoints.vehicle_guid import VehicleGuidModel
     from pytoyoda.models.summary import Summary
@@ -283,6 +282,37 @@ def vehicle_has_climate_capability(vehicle: Vehicle) -> bool:
         )
     except Exception:  # pylint: disable=W0718 # noqa : BLE001
         return False
+
+
+# Toyota stops a remote climate run on its own after this long when the car
+# reports no programmed duration (the car's default; also the per-cycle cap).
+DEFAULT_CLIMATE_RUN_MINUTES = 20
+
+
+def climate_run_end(vehicle: object) -> datetime | None:
+    """Return when the current remote climate run will stop, or None.
+
+    Uses the live climate status (``started_at`` + programmed ``duration``,
+    falling back to the saved climate-settings duration, then Toyota's
+    20-minute default). None when climate is not running or the car did not
+    report a start time. The car can still stop earlier (e.g. unlocked or a
+    door opened); the next status poll reflects that.
+    """
+    cs = getattr(vehicle, "climate_status", None)
+    if cs is None or not getattr(cs, "is_on", None):
+        return None
+    started = getattr(cs, "started_at", None)
+    if not isinstance(started, datetime):
+        return None
+    duration = getattr(cs, "duration", None)
+    if not isinstance(duration, timedelta) or duration <= timedelta(0):
+        settings = getattr(vehicle, "climate_settings", None)
+        duration = getattr(settings, "duration", None)
+    if not isinstance(duration, timedelta) or duration <= timedelta(0):
+        duration = timedelta(minutes=DEFAULT_CLIMATE_RUN_MINUTES)
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=UTC)
+    return started + duration
 
 
 def predict_climate_class(features: Any, ext: Any) -> tuple[str, str]:  # noqa: ANN401

@@ -8,6 +8,8 @@ Adds per-vehicle sensors:
 - last_service_detail: full service history detail (operations, notes,
   dealer, ro_number) with newest record's date as state.
 - average_speed_week: average speed from current week summary.
+- climate_ends_at: when the running remote climate will stop on its own
+  (started_at + programmed duration from the live climate status).
 - trip_consumption: fuel and estimated electricity per recent trip for
   plug-in vehicles (battery-percent drop x a user-calibrated kWh/%).
 
@@ -19,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.sensor import (
@@ -29,9 +31,10 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import UnitOfEnergy, UnitOfSpeed, UnitOfTemperature
-from homeassistant.core import callback
+from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import EntityCategory
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.util import dt as dt_util
 
 from .battery_log import BatteryLogStore
@@ -42,7 +45,7 @@ from .const import (
 )
 from .entity import ToyotaBaseEntity
 from .trip_consumption import estimate_trips, totals
-from .utils import vehicle_has_climate_capability
+from .utils import climate_run_end, vehicle_has_climate_capability
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -154,6 +157,72 @@ class ToyotaCabinTemperatureSensor(ToyotaExtraSensorBase):
     def native_value(self) -> StateType:
         """Return the cabin (interior) temperature."""
         return _cabin_temperature(self.vehicle)
+
+
+class ToyotaClimateEndsAtSensor(ToyotaExtraSensorBase):
+    """When the running remote climate will stop (timestamp; None when off).
+
+    Shown by HA as a live countdown ("in 14 minutes"). Clears itself at the
+    end time instead of waiting for the next status poll.
+    """
+
+    _unsub_end: CALLBACK_TYPE | None = None
+    _armed_for: datetime | None = None
+
+    def _ends_at(self) -> datetime | None:
+        end = climate_run_end(self.vehicle)
+        return end if end is not None and end > dt_util.utcnow() else None
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return the end of the current climate run."""
+        return self._ends_at()
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return the start time of the current climate run."""
+        if self._ends_at() is None:
+            return None
+        cs = getattr(self.vehicle, "climate_status", None)
+        started = getattr(cs, "started_at", None)
+        return {"started_at": started.isoformat() if started else None}
+
+    def _arm(self) -> None:
+        end = self._ends_at()
+        if end == self._armed_for:
+            return
+        if self._unsub_end is not None:
+            self._unsub_end()
+            self._unsub_end = None
+        self._armed_for = end
+        if end is not None:
+            self._unsub_end = async_track_point_in_utc_time(
+                self.hass, self._handle_end, end
+            )
+
+    @callback
+    def _handle_end(self, _now: datetime) -> None:
+        self._unsub_end = None
+        self._armed_for = None
+        self.async_write_ha_state()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Re-arm the end-time refresh, then update state."""
+        self._arm()
+        super()._handle_coordinator_update()
+
+    async def async_added_to_hass(self) -> None:
+        """Arm the end-time refresh for a run already in progress."""
+        await super().async_added_to_hass()
+        self._arm()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Cancel the end-time refresh."""
+        if self._unsub_end is not None:
+            self._unsub_end()
+            self._unsub_end = None
+        await super().async_will_remove_from_hass()
 
 
 class ToyotaWarningLightsSensor(ToyotaExtraSensorBase):
@@ -404,6 +473,12 @@ DESCRIPTIONS: dict[str, SensorEntityDescription] = {
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
     ),
+    "climate_ends_at": SensorEntityDescription(
+        key="climate_ends_at",
+        translation_key="climate_ends_at",
+        icon="mdi:timer-sand",
+        device_class=SensorDeviceClass.TIMESTAMP,
+    ),
     "warning_lights": SensorEntityDescription(
         key="warning_lights",
         translation_key="warning_lights",
@@ -439,6 +514,7 @@ DESCRIPTIONS: dict[str, SensorEntityDescription] = {
 _CLASSES = {
     "last_trip_score": ToyotaLastTripScoreSensor,
     "cabin_temperature": ToyotaCabinTemperatureSensor,
+    "climate_ends_at": ToyotaClimateEndsAtSensor,
     "warning_lights": ToyotaWarningLightsSensor,
     "last_service_detail": ToyotaServiceDetailSensor,
     "average_speed_week": ToyotaAverageSpeedWeekSensor,
@@ -456,5 +532,6 @@ _CLASSES = {
 # ones.
 CAPABILITY_CHECKS: dict[str, Callable[[Vehicle], bool]] = {
     "cabin_temperature": vehicle_has_climate_capability,
+    "climate_ends_at": vehicle_has_climate_capability,
     "trip_consumption": _is_plug_in,
 }

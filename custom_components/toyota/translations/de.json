@@ -155,6 +155,9 @@
       "last_trip_score": {
         "name": "Bewertung der letzten Fahrt"
       },
+      "climate_ends_at": {
+        "name": "Klimatisierung endet um"
+      },
       "cabin_temperature": {
         "name": "Innenraumtemperatur"
       },

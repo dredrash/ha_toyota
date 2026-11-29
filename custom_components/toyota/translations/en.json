@@ -163,6 +163,9 @@
       "trip_consumption": {
         "name": "Trip consumption"
       },
+      "climate_ends_at": {
+        "name": "Climate ends at"
+      },
       "cabin_temperature": {
         "name": "Cabin temperature"
       },
