@@ -30,7 +30,12 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import UnitOfEnergy, UnitOfSpeed, UnitOfTemperature
+from homeassistant.const import (
+    PERCENTAGE,
+    UnitOfEnergy,
+    UnitOfSpeed,
+    UnitOfTemperature,
+)
 from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import EntityCategory
@@ -464,6 +469,8 @@ DESCRIPTIONS: dict[str, SensorEntityDescription] = {
         key="last_trip_score",
         translation_key="last_trip_score",
         icon="mdi:steering",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=PERCENTAGE,
     ),
     "cabin_temperature": SensorEntityDescription(
         key="cabin_temperature",

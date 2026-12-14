@@ -113,6 +113,12 @@
           }
         }
       },
+      "charging_schedules": {
+        "name": "Programaciones de carga"
+      },
+      "next_scheduled_charging_start": {
+        "name": "Próximo inicio de carga programada"
+      },
       "remaining_charge_time": {
         "name": "Tiempo de carga restante"
       },
@@ -183,6 +189,12 @@
       },
       "sound_buzzer": {
         "name": "Activar avisador acústico"
+      },
+      "charge_now": {
+        "name": "Cargar ahora"
+      },
+      "hazard_lights": {
+        "name": "Luces de emergencia"
       }
     },
     "binary_sensor": {
@@ -275,6 +287,9 @@
     "lock": {
       "door_lock": {
         "name": "Cerradura de puertas"
+      },
+      "trunk_lock": {
+        "name": "Maletero"
       }
     },
     "select": {
@@ -294,9 +309,6 @@
     "switch": {
       "steering_heater": {
         "name": "Calefacción del volante"
-      },
-      "hazard_lights": {
-        "name": "Luces de emergencia"
       }
     }
   }

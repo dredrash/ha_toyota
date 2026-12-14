@@ -118,6 +118,12 @@
           }
         }
       },
+      "charging_schedules": {
+        "name": "Charging schedules"
+      },
+      "next_scheduled_charging_start": {
+        "name": "Next scheduled charging start"
+      },
       "remaining_charge_time": {
         "name": "Remaining charging time"
       },
@@ -197,6 +203,9 @@
       },
       "charge_now": {
         "name": "Charge now"
+      },
+      "hazard_lights": {
+        "name": "Hazard lights"
       }
     },
     "binary_sensor": {
@@ -289,6 +298,9 @@
     "lock": {
       "door_lock": {
         "name": "Door lock"
+      },
+      "trunk_lock": {
+        "name": "Trunk"
       }
     },
     "select": {
@@ -308,9 +320,6 @@
     "switch": {
       "steering_heater": {
         "name": "Steering wheel heater"
-      },
-      "hazard_lights": {
-        "name": "Hazard lights"
       }
     }
   }

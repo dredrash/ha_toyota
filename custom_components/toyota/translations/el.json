@@ -113,6 +113,12 @@
           }
         }
       },
+      "charging_schedules": {
+        "name": "Προγράμματα φόρτισης"
+      },
+      "next_scheduled_charging_start": {
+        "name": "Επόμενη προγραμματισμένη έναρξη φόρτισης"
+      },
       "remaining_charge_time": {
         "name": "Υπολειπόμενος χρόνος φόρτισης"
       },
@@ -183,6 +189,12 @@
       },
       "sound_buzzer": {
         "name": "Ενεργοποίηση βομβητή"
+      },
+      "charge_now": {
+        "name": "Φόρτιση τώρα"
+      },
+      "hazard_lights": {
+        "name": "Προειδοποιητικά φώτα"
       }
     },
     "binary_sensor": {
@@ -275,6 +287,9 @@
     "lock": {
       "door_lock": {
         "name": "Κλείδωμα πόρτας"
+      },
+      "trunk_lock": {
+        "name": "Πορτμπαγκάζ"
       }
     },
     "select": {
@@ -294,9 +309,6 @@
     "switch": {
       "steering_heater": {
         "name": "Θέρμανση τιμονιού"
-      },
-      "hazard_lights": {
-        "name": "Προειδοποιητικά φώτα"
       }
     }
   }

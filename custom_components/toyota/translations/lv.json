@@ -113,6 +113,12 @@
           }
         }
       },
+      "charging_schedules": {
+        "name": "Uzlādes grafiki"
+      },
+      "next_scheduled_charging_start": {
+        "name": "Nākamās ieplānotās uzlādes sākums"
+      },
       "remaining_charge_time": {
         "name": "Atlikušais uzlādes laiks"
       },
@@ -183,6 +189,12 @@
       },
       "sound_buzzer": {
         "name": "Ieslēgt skaņas signālu"
+      },
+      "charge_now": {
+        "name": "Uzlādēt tagad"
+      },
+      "hazard_lights": {
+        "name": "Avārijas signalizācija"
       }
     },
     "binary_sensor": {
@@ -275,6 +287,9 @@
     "lock": {
       "door_lock": {
         "name": "Durvju slēdzene"
+      },
+      "trunk_lock": {
+        "name": "Bagāžnieks"
       }
     },
     "select": {
@@ -294,9 +309,6 @@
     "switch": {
       "steering_heater": {
         "name": "Stūres sildītājs"
-      },
-      "hazard_lights": {
-        "name": "Avārijas signalizācija"
       }
     }
   }
