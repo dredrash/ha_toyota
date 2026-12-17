@@ -63,6 +63,7 @@ from pytoyoda.exceptions import (  # noqa: E402
     ToyotaLoginError,
 )
 
+from . import pytoyoda_compat  # noqa: E402
 from .fleet_fetcher import FleetDataFetcher  # noqa: E402
 from .fleet_types import (  # noqa: E402
     StatisticsData,  # noqa: F401
@@ -71,6 +72,8 @@ from .fleet_types import (  # noqa: E402
 )
 from .services import async_register_services  # noqa: E402
 from .vehicle_list_cache import VehicleListStore  # noqa: E402
+
+pytoyoda_compat.apply()
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
